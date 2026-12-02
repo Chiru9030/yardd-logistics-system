@@ -1,300 +1,317 @@
-const { v4: uuidv4 } = require('uuid') || { v4: () => 'id-' + Math.random().toString(36).substr(2, 9) };
-const bcrypt = require('bcrypt');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { DatabaseSync } = require('node:sqlite');
+const { hashPassword } = require('../middlewares/authMiddleware');
 
-// Default Seed Data
-const users = [
-    {
-        id: 'usr-buyer-01',
-        email: 'buyer@yardd.com',
-        name: 'Alex Vance (Logistics Buyer)',
-        password_hash: bcrypt.hashSync('buyer123', 10),
-        role: 'BUYER'
+function createYarddStore(dataDir) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const dbPath = path.join(dataDir, 'yardd.db');
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS lands (
+      id TEXT PRIMARY KEY,
+      seller_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      survey_number TEXT UNIQUE NOT NULL,
+      area_sqft INTEGER NOT NULL,
+      price REAL NOT NULL,
+      location TEXT NOT NULL,
+      geo_lat REAL NOT NULL,
+      geo_lng REAL NOT NULL,
+      zoning_code TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'AVAILABLE',
+      features_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS transactions (
+      id TEXT PRIMARY KEY,
+      land_id TEXT NOT NULL,
+      buyer_id TEXT NOT NULL,
+      seller_id TEXT NOT NULL,
+      amount REAL NOT NULL,
+      status TEXT NOT NULL,
+      escrow_ref TEXT UNIQUE NOT NULL,
+      verified_by TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      resource_id TEXT NOT NULL,
+      details TEXT NOT NULL,
+      ip_address TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+
+  const now = new Date().toISOString();
+  const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
+  if (userCount === 0) {
+    const insUser = db.prepare(
+      'INSERT INTO users (id, email, name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    const seedPass = hashPassword('YarddDemoUser!2026');
+    insUser.run('usr-buyer-01', 'buyer@yardd.local', 'Alex Vance (Logistics Buyer)', seedPass, 'BUYER', now);
+    insUser.run('usr-seller-01', 'seller@yardd.local', 'Jordan Bell (Terminal Seller)', seedPass, 'SELLER', now);
+    insUser.run('usr-verifier-01', 'verifier@yardd.local', 'Elena Rostova (Cadastral Verifier)', seedPass, 'VERIFIER', now);
+    insUser.run('usr-admin-01', 'admin@yardd.local', 'System Administrator', seedPass, 'ADMIN', now);
+  }
+
+  const landCount = db.prepare('SELECT COUNT(*) AS cnt FROM lands').get().cnt;
+  if (landCount === 0) {
+    const insLand = db.prepare(`
+      INSERT INTO lands (id, seller_id, title, survey_number, area_sqft, price, location, geo_lat, geo_lng, zoning_code, status, features_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    insLand.run(
+      'lnd-101',
+      'usr-seller-01',
+      'Deep-Water Pier Logistics Yard 4A',
+      'SY-4029-A',
+      85000,
+      2450000,
+      'Bay Area Intermodal Hub, Oakland, CA',
+      37.7955,
+      -122.2801,
+      'M-4 Heavy Industrial / Intermodal',
+      'AVAILABLE',
+      JSON.stringify(['Container Staging', 'Direct Rail Spur', '3-Phase High Voltage', 'Security Fencing']),
+      '2026-01-15T08:00:00Z'
+    );
+    insLand.run(
+      'lnd-102',
+      'usr-seller-01',
+      'Midwest Freight Distribution Acreage',
+      'SY-8812-B',
+      140000,
+      3800000,
+      'Inland Port Corridor, Joliet, IL',
+      41.525,
+      -88.0817,
+      'I-2 Logistics & Staging',
+      'UNDER_ESCROW',
+      JSON.stringify(['40 Dock Levelers', 'Trailer Parking 120 Units', 'Truck Scale On-Site']),
+      '2026-02-01T10:30:00Z'
+    );
+    insLand.run(
+      'lnd-103',
+      'usr-seller-01',
+      'Gulf Coast Cold-Chain Staging Plot',
+      'SY-2031-C',
+      62000,
+      1950000,
+      'Port of Houston Gateway, TX',
+      29.7499,
+      -95.3584,
+      'LI-1 Light Industrial & Cold Chain',
+      'VERIFIED',
+      JSON.stringify(['Reefer Plugs (48 Points)', 'Insulated Staging Pads', 'FEMA Zone X Dry']),
+      '2026-02-10T14:15:00Z'
+    );
+    insLand.run(
+      'lnd-104',
+      'usr-seller-01',
+      'Pacific Gateway Aerotropolis Parcel 9',
+      'SY-7741-D',
+      110000,
+      4900000,
+      'SeaTac Logistics Boulevard, Seattle, WA',
+      47.4502,
+      -122.3088,
+      'A-1 Airport Industrial / Air Cargo',
+      'AVAILABLE',
+      JSON.stringify(['Airside Access Corridor', 'Automated Security Gate', 'Fiber Ring Connectivity']),
+      '2026-02-20T09:00:00Z'
+    );
+  }
+
+  const txCount = db.prepare('SELECT COUNT(*) AS cnt FROM transactions').get().cnt;
+  if (txCount === 0) {
+    const insTx = db.prepare(`
+      INSERT INTO transactions (id, land_id, buyer_id, seller_id, amount, status, escrow_ref, verified_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    insTx.run('tx-501', 'lnd-102', 'usr-buyer-01', 'usr-seller-01', 3800000, 'ESCROW_DEPOSITED', 'ESCROW-JOL-2026-8812', null, '2026-02-18T11:00:00Z');
+    insTx.run('tx-500', 'lnd-103', 'usr-buyer-01', 'usr-seller-01', 1950000, 'APPROVED', 'ESCROW-HOU-2026-2031', 'usr-verifier-01', '2026-02-12T16:30:00Z');
+  }
+
+  const auditCount = db.prepare('SELECT COUNT(*) AS cnt FROM audit_logs').get().cnt;
+  if (auditCount === 0) {
+    const insAudit = db.prepare(
+      'INSERT INTO audit_logs (id, user_id, action, resource_id, details, ip_address, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    );
+    insAudit.run('aud-01', 'usr-buyer-01', 'ESCROW_INITIATED', 'tx-501', 'Deposited $3,800,000 into multi-signature escrow vault for SY-8812-B.', '127.0.0.1', '2026-02-18T11:00:00Z');
+    insAudit.run('aud-02', 'usr-verifier-01', 'TITLE_DEED_VERIFIED', 'lnd-103', 'Cadastral registry confirmed clean lien-free status for SY-2031-C.', '127.0.0.1', '2026-02-15T09:30:00Z');
+    insAudit.run('aud-03', 'usr-seller-01', 'LAND_LISTING_PUBLISHED', 'lnd-104', 'Published Pacific Gateway parcel SY-7741-D to freight exchange.', '127.0.0.1', '2026-02-20T09:00:00Z');
+  }
+
+  function formatLand(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      seller_id: row.seller_id,
+      title: row.title,
+      survey_number: row.survey_number,
+      area_sqft: row.area_sqft,
+      price: Number(row.price),
+      location: row.location,
+      geo_coordinates: { lat: row.geo_lat, lng: row.geo_lng },
+      zoning_code: row.zoning_code,
+      status: row.status,
+      features: JSON.parse(row.features_json || '[]'),
+      created_at: row.created_at,
+    };
+  }
+
+  function addAuditLog(userId, action, resourceId, details, ip = '127.0.0.1') {
+    const id = `aud-${crypto.randomUUID().slice(0, 8)}`;
+    const ts = new Date().toISOString();
+    db.prepare(
+      'INSERT INTO audit_logs (id, user_id, action, resource_id, details, ip_address, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, userId, action, resourceId, details, ip, ts);
+  }
+
+  return {
+    dbPath,
+    findUserByEmail(email) {
+      return db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').get(email) || null;
     },
-    {
-        id: 'usr-seller-01',
-        email: 'seller@yardd.com',
-        name: 'Jordan Bell (Terminal Seller)',
-        password_hash: bcrypt.hashSync('seller123', 10),
-        role: 'SELLER'
+    findUserById(id) {
+      return db.prepare('SELECT * FROM users WHERE id = ?').get(id) || null;
     },
-    {
-        id: 'usr-verifier-01',
-        email: 'verifier@yardd.com',
-        name: 'Elena Rostova (Cadastral Verifier)',
-        password_hash: bcrypt.hashSync('verifier123', 10),
-        role: 'VERIFIER'
+    findDemoUserByRole(role) {
+      return db.prepare('SELECT * FROM users WHERE role = ? ORDER BY created_at ASC LIMIT 1').get(role) || null;
     },
-    {
-        id: 'usr-admin-01',
-        email: 'admin@yardd.com',
-        name: 'System Administrator',
-        password_hash: bcrypt.hashSync('admin123', 10),
-        role: 'ADMIN'
-    }
-];
-
-const lands = [
-    {
-        id: 'lnd-101',
-        seller_id: 'usr-seller-01',
-        title: 'Deep-Water Pier Logistics Yard 4A',
-        survey_number: 'SY-4029-A',
-        area_sqft: 85000,
-        price: 2450000,
-        location: 'Bay Area Intermodal Hub, Oakland, CA',
-        geo_coordinates: { lat: 37.7955, lng: -122.2801 },
-        zoning_code: 'M-4 Heavy Industrial / Intermodal',
-        status: 'AVAILABLE',
-        features: ['Container Staging', 'Direct Rail Spur', '3-Phase High Voltage', 'Security Fencing'],
-        created_at: new Date('2026-01-15T08:00:00Z')
+    createUser({ email, password_hash, role = 'BUYER', name }) {
+      const id = `usr-${crypto.randomUUID().slice(0, 10)}`;
+      const ts = new Date().toISOString();
+      db.prepare('INSERT INTO users (id, email, name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+        id,
+        email,
+        name,
+        password_hash,
+        role,
+        ts
+      );
+      return this.findUserById(id);
     },
-    {
-        id: 'lnd-102',
-        seller_id: 'usr-seller-01',
-        title: 'Midwest Freight Distribution Acreage',
-        survey_number: 'SY-8812-B',
-        area_sqft: 140000,
-        price: 3800000,
-        location: 'Inland Port Corridor, Joliet, IL',
-        geo_coordinates: { lat: 41.5250, lng: -88.0817 },
-        zoning_code: 'I-2 Logistics & Staging',
-        status: 'UNDER_ESCROW',
-        features: ['40 Dock Levelers', 'Trailer Parking 120 Units', 'Truck Scale On-Site'],
-        created_at: new Date('2026-02-01T10:30:00Z')
+    getLands({ status = '', search = '' } = {}) {
+      const rows = db.prepare('SELECT * FROM lands ORDER BY created_at DESC').all().map(formatLand);
+      return rows.filter((l) => {
+        const okStatus = !status || status === 'ALL' || l.status === status;
+        const q = (search || '').toLowerCase();
+        const okSearch =
+          !q ||
+          l.title.toLowerCase().includes(q) ||
+          l.survey_number.toLowerCase().includes(q) ||
+          l.location.toLowerCase().includes(q);
+        return okStatus && okSearch;
+      });
     },
-    {
-        id: 'lnd-103',
-        seller_id: 'usr-seller-01',
-        title: 'Gulf Coast Cold-Chain Staging Plot',
-        survey_number: 'SY-2031-C',
-        area_sqft: 62000,
-        price: 1950000,
-        location: 'Port of Houston Gateway, TX',
-        geo_coordinates: { lat: 29.7499, lng: -95.3584 },
-        zoning_code: 'LI-1 Light Industrial & Cold Chain',
-        status: 'VERIFIED',
-        features: ['Reefer Plugs (48 Points)', 'Insulated Staging Pads', 'FEMA Zone X Dry'],
-        created_at: new Date('2026-02-10T14:15:00Z')
+    getLandById(id) {
+      return formatLand(db.prepare('SELECT * FROM lands WHERE id = ?').get(id));
     },
-    {
-        id: 'lnd-104',
-        seller_id: 'usr-seller-01',
-        title: 'Pacific Gateway Aerotropolis Parcel 9',
-        survey_number: 'SY-7741-D',
-        area_sqft: 110000,
-        price: 4900000,
-        location: 'SeaTac Logistics Boulevard, Seattle, WA',
-        geo_coordinates: { lat: 47.4502, lng: -122.3088 },
-        zoning_code: 'A-1 Airport Industrial / Air Cargo',
-        status: 'AVAILABLE',
-        features: ['Airside Access Corridor', 'Automated Security Gate', 'Fiber Ring Connectivity'],
-        created_at: new Date('2026-02-20T09:00:00Z')
-    }
-];
-
-const transactions = [
-    {
-        id: 'tx-501',
-        land_id: 'lnd-102',
-        buyer_id: 'usr-buyer-01',
-        seller_id: 'usr-seller-01',
-        amount: 3800000,
-        status: 'ESCROW_DEPOSITED',
-        escrow_ref: 'ESCROW-JOL-2026-8812',
-        verified_by: null,
-        created_at: new Date('2026-02-18T11:00:00Z')
+    createLand({ seller_id, title, survey_number, area_sqft, price, location, zoning_code, features }) {
+      const id = `lnd-${crypto.randomUUID().slice(0, 8)}`;
+      const ts = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO lands (id, seller_id, title, survey_number, area_sqft, price, location, geo_lat, geo_lng, zoning_code, status, features_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AVAILABLE', ?, ?)
+      `).run(
+        id,
+        seller_id,
+        title,
+        survey_number,
+        Number(area_sqft),
+        Number(price),
+        location,
+        38.0,
+        -97.0,
+        zoning_code,
+        JSON.stringify(features || ['All-Weather Pavement', 'Security Gating']),
+        ts
+      );
+      addAuditLog(seller_id, 'PARCEL_LISTED', id, `Listed freight parcel ${title} (${survey_number}) at $${Number(price).toLocaleString()}.`);
+      return this.getLandById(id);
     },
-    {
-        id: 'tx-500',
-        land_id: 'lnd-103',
-        buyer_id: 'usr-buyer-01',
-        seller_id: 'usr-seller-01',
-        amount: 1950000,
-        status: 'APPROVED',
-        escrow_ref: 'ESCROW-HOU-2026-2031',
-        verified_by: 'usr-verifier-01',
-        created_at: new Date('2026-02-12T16:30:00Z')
-    }
-];
-
-const auditLogs = [
-    {
-        id: 'aud-01',
-        user_id: 'usr-buyer-01',
-        action: 'ESCROW_INITIATED',
-        resource_id: 'tx-501',
-        details: 'Buyer deposited $3,800,000 into multi-signature escrow vault for SY-8812-B.',
-        ip_address: '192.168.1.42',
-        timestamp: new Date('2026-02-18T11:00:00Z')
+    updateLandStatus(id, status, actorId) {
+      const existing = this.getLandById(id);
+      if (!existing) return null;
+      db.prepare('UPDATE lands SET status = ? WHERE id = ?').run(status, id);
+      addAuditLog(actorId, 'TITLE_STATUS_CHANGED', id, `Survey ${existing.survey_number} transitioned ${existing.status} -> ${status}`);
+      return this.getLandById(id);
     },
-    {
-        id: 'aud-02',
-        user_id: 'usr-verifier-01',
-        action: 'TITLE_DEED_VERIFIED',
-        resource_id: 'lnd-103',
-        details: 'Cadastral registry confirmed clean lien-free status for SY-2031-C.',
-        ip_address: '192.168.1.18',
-        timestamp: new Date('2026-02-15T09:30:00Z')
+    getTransactions() {
+      const rows = db
+        .prepare(`
+          SELECT t.*, l.title AS land_title, l.survey_number, u.name AS buyer_name
+          FROM transactions t
+          LEFT JOIN lands l ON l.id = t.land_id
+          LEFT JOIN users u ON u.id = t.buyer_id
+          ORDER BY t.created_at DESC
+        `)
+        .all();
+      return rows.map((r) => ({
+        ...r,
+        amount: Number(r.amount),
+        date: String(r.created_at).slice(0, 10),
+      }));
     },
-    {
-        id: 'aud-03',
-        user_id: 'usr-seller-01',
-        action: 'LAND_LISTING_PUBLISHED',
-        resource_id: 'lnd-104',
-        details: 'New Pacific Gateway parcel SY-7741-D published to open freight registry.',
-        ip_address: '192.168.1.88',
-        timestamp: new Date('2026-02-20T09:00:00Z')
-    }
-];
-
-class StoreService {
-    // Users
-    async findUserByEmail(email) {
-        return users.find(u => u.email.toLowerCase() === email.toLowerCase());
-    }
-
-    async findUserById(id) {
-        return users.find(u => u.id === id);
-    }
-
-    async createUser(userData) {
-        const newUser = {
-            id: 'usr-' + Date.now(),
-            ...userData,
-            created_at: new Date()
-        };
-        users.push(newUser);
-        return newUser;
-    }
-
-    // Lands
-    async getLands(filters = {}) {
-        let results = [...lands];
-        if (filters.status && filters.status !== 'ALL') {
-            results = results.filter(l => l.status === filters.status);
-        }
-        if (filters.search) {
-            const q = filters.search.toLowerCase();
-            results = results.filter(l =>
-                l.title.toLowerCase().includes(q) ||
-                l.survey_number.toLowerCase().includes(q) ||
-                l.location.toLowerCase().includes(q)
-            );
-        }
-        return results;
-    }
-
-    async getLandById(id) {
-        return lands.find(l => l.id === id);
-    }
-
-    async createLand(landData) {
-        const newLand = {
-            id: 'lnd-' + Date.now(),
-            ...landData,
-            status: 'AVAILABLE',
-            created_at: new Date()
-        };
-        lands.unshift(newLand);
-        this.addAuditLog(landData.seller_id || 'system', 'LAND_CREATED', newLand.id, `Listing created for survey ${newLand.survey_number}`);
-        return newLand;
-    }
-
-    async updateLandStatus(id, status, actorId) {
-        const land = lands.find(l => l.id === id);
-        if (land) {
-            const old = land.status;
-            land.status = status;
-            this.addAuditLog(actorId, 'LAND_STATUS_CHANGED', id, `Status transitioned from ${old} to ${status}`);
-        }
-        return land;
-    }
-
-    // Transactions
-    async getTransactions() {
-        return transactions.map(t => {
-            const land = lands.find(l => l.id === t.land_id);
-            const buyer = users.find(u => u.id === t.buyer_id);
-            const seller = users.find(u => u.id === t.seller_id);
-            return {
-                ...t,
-                land_title: land?.title || 'Parcel ' + t.land_id,
-                survey_number: land?.survey_number || 'N/A',
-                buyer_name: buyer?.name || t.buyer_id,
-                seller_name: seller?.name || t.seller_id
-            };
-        });
-    }
-
-    async createTransaction(txData) {
-        const newTx = {
-            id: 'tx-' + Date.now(),
-            ...txData,
-            status: 'ESCROW_DEPOSITED',
-            escrow_ref: 'ESCROW-' + Math.random().toString(36).substr(2, 8).toUpperCase(),
-            created_at: new Date()
-        };
-        transactions.unshift(newTx);
-        await this.updateLandStatus(txData.land_id, 'UNDER_ESCROW', txData.buyer_id);
-        this.addAuditLog(txData.buyer_id, 'ESCROW_DEPOSITED', newTx.id, `Deposited $${txData.amount.toLocaleString()} into escrow ref ${newTx.escrow_ref}`);
-        return newTx;
-    }
-
-    async updateTransactionStatus(id, newStatus, actorId) {
-        const tx = transactions.find(t => t.id === id);
-        if (!tx) return null;
-
-        const oldStatus = tx.status;
-        tx.status = newStatus;
-        if (newStatus === 'APPROVED' || newStatus === 'RELEASED') {
-            tx.verified_by = actorId;
-            if (newStatus === 'RELEASED') {
-                await this.updateLandStatus(tx.land_id, 'SOLD', actorId);
-            }
-        } else if (newStatus === 'CANCELLED') {
-            await this.updateLandStatus(tx.land_id, 'AVAILABLE', actorId);
-        }
-
-        this.addAuditLog(actorId, `TX_${newStatus}`, id, `Transaction transitioned from ${oldStatus} to ${newStatus}`);
-        return tx;
-    }
-
-    // Stats & Audit
-    async getStats() {
-        const totalListings = lands.length;
-        const availableListings = lands.filter(l => l.status === 'AVAILABLE').length;
-        const escrowParcels = lands.filter(l => l.status === 'UNDER_ESCROW').length;
-        const verifiedParcels = lands.filter(l => l.status === 'VERIFIED').length;
-        const totalEscrowVolume = transactions.reduce((acc, t) => acc + (t.status !== 'CANCELLED' ? Number(t.amount) : 0), 0);
-        const totalSqft = lands.reduce((acc, l) => acc + Number(l.area_sqft), 0);
-
-        return {
-            totalListings,
-            availableListings,
-            escrowParcels,
-            verifiedParcels,
-            totalEscrowVolume,
-            totalSqft,
-            activeTransactions: transactions.length,
-            recentAuditLogs: auditLogs.slice(0, 10)
-        };
-    }
-
-    addAuditLog(userId, action, resourceId, details, ip = '127.0.0.1') {
-        auditLogs.unshift({
-            id: 'aud-' + Date.now(),
-            user_id: userId,
-            action,
-            resource_id: resourceId,
-            details,
-            ip_address: ip,
-            timestamp: new Date()
-        });
-    }
-
-    async getAuditLogs() {
-        return auditLogs;
-    }
+    createTransaction({ land_id, buyer_id, seller_id, amount }) {
+      const id = `tx-${crypto.randomUUID().slice(0, 8)}`;
+      const escrow_ref = `ESC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+      const ts = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO transactions (id, land_id, buyer_id, seller_id, amount, status, escrow_ref, verified_by, created_at)
+        VALUES (?, ?, ?, ?, ?, 'ESCROW_DEPOSITED', ?, NULL, ?)
+      `).run(id, land_id, buyer_id, seller_id, Number(amount), escrow_ref, ts);
+      this.updateLandStatus(land_id, 'UNDER_ESCROW', buyer_id);
+      addAuditLog(buyer_id, 'ESCROW_DEPOSITED', id, `Deposited $${Number(amount).toLocaleString()} into vault ${escrow_ref}.`);
+      return this.getTransactions().find((t) => t.id === id);
+    },
+    updateTransactionStatus(id, newStatus, actorId) {
+      const tx = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
+      if (!tx) return null;
+      db.prepare('UPDATE transactions SET status = ?, verified_by = ? WHERE id = ?').run(newStatus, actorId, id);
+      if (newStatus === 'RELEASED') {
+        this.updateLandStatus(tx.land_id, 'SOLD', actorId);
+      } else if (newStatus === 'CANCELLED') {
+        this.updateLandStatus(tx.land_id, 'AVAILABLE', actorId);
+      }
+      addAuditLog(actorId, `TX_${newStatus}`, id, `Escrow ${tx.escrow_ref} moved ${tx.status} -> ${newStatus}`);
+      return this.getTransactions().find((t) => t.id === id);
+    },
+    getStats() {
+      const lands = this.getLands();
+      const txs = this.getTransactions();
+      return {
+        totalListings: lands.length,
+        availableListings: lands.filter((l) => l.status === 'AVAILABLE').length,
+        escrowParcels: lands.filter((l) => l.status === 'UNDER_ESCROW').length,
+        verifiedParcels: lands.filter((l) => l.status === 'VERIFIED').length,
+        totalEscrowVolume: txs.reduce((acc, t) => acc + (t.status !== 'CANCELLED' ? t.amount : 0), 0),
+        totalSqft: lands.reduce((acc, l) => acc + Number(l.area_sqft), 0),
+        activeTransactions: txs.length,
+      };
+    },
+    getAuditLogs(limit = 40) {
+      return db
+        .prepare('SELECT id, user_id AS actor, action, resource_id, details, created_at AS time FROM audit_logs ORDER BY created_at DESC LIMIT ?')
+        .all(Math.max(1, Math.min(Number(limit) || 40, 200)));
+    },
+  };
 }
 
-module.exports = new StoreService();
+module.exports = { createYarddStore };

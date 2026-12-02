@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 
 interface LandParcel {
   id: string;
@@ -21,7 +21,7 @@ interface EscrowTx {
   survey_number: string;
   buyer_name: string;
   amount: number;
-  status: "ESCROW_DEPOSITED" | "VERIFICATION_PENDING" | "APPROVED" | "RELEASED" | "CANCELLED";
+  status: string;
   escrow_ref: string;
   date: string;
 }
@@ -34,113 +34,19 @@ interface AuditEntry {
   time: string;
 }
 
-const INITIAL_LANDS: LandParcel[] = [
-  {
-    id: "lnd-101",
-    title: "Deep-Water Pier Logistics Yard 4A",
-    survey_number: "SY-4029-A",
-    area_sqft: 85000,
-    price: 2450000,
-    location: "Bay Area Intermodal Hub, Oakland, CA",
-    zoning_code: "M-4 Heavy Industrial / Intermodal",
-    status: "AVAILABLE",
-    features: ["Container Staging", "Direct Rail Spur", "3-Phase High Voltage", "Security Fencing"]
-  },
-  {
-    id: "lnd-102",
-    title: "Midwest Freight Distribution Acreage",
-    survey_number: "SY-8812-B",
-    area_sqft: 140000,
-    price: 3800000,
-    location: "Inland Port Corridor, Joliet, IL",
-    zoning_code: "I-2 Logistics & Staging",
-    status: "UNDER_ESCROW",
-    features: ["40 Dock Levelers", "Trailer Parking 120 Units", "Truck Scale On-Site"]
-  },
-  {
-    id: "lnd-103",
-    title: "Gulf Coast Cold-Chain Staging Plot",
-    survey_number: "SY-2031-C",
-    area_sqft: 62000,
-    price: 1950000,
-    location: "Port of Houston Gateway, TX",
-    zoning_code: "LI-1 Light Industrial & Cold Chain",
-    status: "VERIFIED",
-    features: ["Reefer Plugs (48 Points)", "Insulated Staging Pads", "FEMA Zone X Dry"]
-  },
-  {
-    id: "lnd-104",
-    title: "Pacific Gateway Aerotropolis Parcel 9",
-    survey_number: "SY-7741-D",
-    area_sqft: 110000,
-    price: 4900000,
-    location: "SeaTac Logistics Boulevard, Seattle, WA",
-    zoning_code: "A-1 Airport Industrial / Air Cargo",
-    status: "AVAILABLE",
-    features: ["Airside Access Corridor", "Automated Security Gate", "Fiber Ring Connectivity"]
-  }
-];
-
-const INITIAL_TXS: EscrowTx[] = [
-  {
-    id: "tx-501",
-    land_id: "lnd-102",
-    land_title: "Midwest Freight Distribution Acreage",
-    survey_number: "SY-8812-B",
-    buyer_name: "Alex Vance (Logistics Buyer)",
-    amount: 3800000,
-    status: "ESCROW_DEPOSITED",
-    escrow_ref: "ESCROW-JOL-2026-8812",
-    date: "2026-02-18"
-  },
-  {
-    id: "tx-500",
-    land_id: "lnd-103",
-    land_title: "Gulf Coast Cold-Chain Staging Plot",
-    survey_number: "SY-2031-C",
-    buyer_name: "Swift Maritime Logistics",
-    amount: 1950000,
-    status: "APPROVED",
-    escrow_ref: "ESCROW-HOU-2026-2031",
-    date: "2026-02-12"
-  }
-];
-
-const INITIAL_AUDITS: AuditEntry[] = [
-  {
-    id: "aud-01",
-    action: "ESCROW_INITIATED",
-    actor: "Alex Vance (BUYER)",
-    details: "Buyer deposited $3,800,000 into multi-signature escrow vault for SY-8812-B.",
-    time: "10 mins ago"
-  },
-  {
-    id: "aud-02",
-    action: "TITLE_DEED_VERIFIED",
-    actor: "Elena Rostova (VERIFIER)",
-    details: "Cadastral registry confirmed clean lien-free status for SY-2031-C.",
-    time: "2 hours ago"
-  },
-  {
-    id: "aud-03",
-    action: "LAND_LISTING_PUBLISHED",
-    actor: "Jordan Bell (SELLER)",
-    details: "New Pacific Gateway parcel SY-7741-D published to open freight registry.",
-    time: "1 day ago"
-  }
-];
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
 
 export default function Home() {
   const [role, setRole] = useState<"BUYER" | "SELLER" | "VERIFIER" | "ADMIN">("BUYER");
+  const [token, setToken] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"parcels" | "transactions" | "audits" | "new">("parcels");
-  const [lands, setLands] = useState<LandParcel[]>(INITIAL_LANDS);
-  const [txs, setTxs] = useState<EscrowTx[]>(INITIAL_TXS);
-  const [audits, setAudits] = useState<AuditEntry[]>(INITIAL_AUDITS);
+  const [lands, setLands] = useState<LandParcel[]>([]);
+  const [txs, setTxs] = useState<EscrowTx[]>([]);
+  const [audits, setAudits] = useState<AuditEntry[]>([]);
   const [filterStatus, setFilterStatus] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [notification, setNotification] = useState<string | null>(null);
 
-  // Form state
   const [newTitle, setNewTitle] = useState("");
   const [newSurvey, setNewSurvey] = useState("");
   const [newArea, setNewArea] = useState("");
@@ -150,140 +56,170 @@ export default function Home() {
 
   const notify = (msg: string) => {
     setNotification(msg);
-    setTimeout(() => setNotification(null), 4000);
+    setTimeout(() => setNotification(null), 3500);
   };
 
-  const handleDepositEscrow = (land: LandParcel) => {
-    const updated = lands.map(l => l.id === land.id ? { ...l, status: "UNDER_ESCROW" as const } : l);
-    setLands(updated);
+  const loadProtectedData = useCallback(async (jwt: string) => {
+    const [landRes, txRes, audRes] = await Promise.all([
+      fetch(`${API_BASE}/api/lands`),
+      fetch(`${API_BASE}/api/transactions`, { headers: { Authorization: `Bearer ${jwt}` } }),
+      fetch(`${API_BASE}/api/stats/audit`, { headers: { Authorization: `Bearer ${jwt}` } }),
+    ]);
+    if (landRes.ok) setLands((await landRes.json()).data || []);
+    if (txRes.ok) setTxs((await txRes.json()).data || []);
+    if (audRes.ok) setAudits((await audRes.json()).data || []);
+  }, []);
 
-    const newTx: EscrowTx = {
-      id: "tx-" + Date.now(),
-      land_id: land.id,
-      land_title: land.title,
-      survey_number: land.survey_number,
-      buyer_name: `${role} User Account`,
-      amount: land.price,
-      status: "ESCROW_DEPOSITED",
-      escrow_ref: "ESC-" + Math.random().toString(36).substr(2, 7).toUpperCase(),
-      date: new Date().toISOString().split("T")[0]
-    };
-    setTxs([newTx, ...txs]);
+  const authenticateDemoRole = useCallback(
+    async (selectedRole: "BUYER" | "SELLER" | "VERIFIER" | "ADMIN") => {
+      setRole(selectedRole);
+      try {
+        const res = await fetch(`${API_BASE}/api/auth/demo`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role: selectedRole }),
+        });
+        if (!res.ok) throw new Error("Role authentication failed");
+        const payload = await res.json();
+        setToken(payload.token);
+        await loadProtectedData(payload.token);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Backend unreachable");
+      }
+    },
+    [loadProtectedData]
+  );
 
-    const newAudit: AuditEntry = {
-      id: "aud-" + Date.now(),
-      action: "ESCROW_DEPOSITED",
-      actor: `${role} Account`,
-      details: `Escrow deposit of $${land.price.toLocaleString()} placed for survey ${land.survey_number}.`,
-      time: "Just now"
-    };
-    setAudits([newAudit, ...audits]);
-    notify(`✓ Escrow deposit initiated for ${land.title}. Status moved to UNDER ESCROW.`);
-  };
+  useEffect(() => {
+    authenticateDemoRole("BUYER");
+  }, [authenticateDemoRole]);
 
-  const handleVerify = (land: LandParcel) => {
-    const updated = lands.map(l => l.id === land.id ? { ...l, status: "VERIFIED" as const } : l);
-    setLands(updated);
-
-    const newAudit: AuditEntry = {
-      id: "aud-" + Date.now(),
-      action: "TITLE_VERIFIED",
-      actor: `${role} Verifier`,
-      details: `Cadastral verification sealed for survey ${land.survey_number}. Clear title guaranteed.`,
-      time: "Just now"
-    };
-    setAudits([newAudit, ...audits]);
-    notify(`✓ Survey ${land.survey_number} verified and marked lien-free!`);
-  };
-
-  const handleCreateListing = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTitle || !newSurvey || !newPrice || !newArea) {
-      alert("Please fill all required fields");
+  const handleDepositEscrow = async (land: LandParcel) => {
+    if (!token) return;
+    const res = await fetch(`${API_BASE}/api/transactions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ land_id: land.id, amount: land.price }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      notify(data.message || "Escrow failed");
       return;
     }
+    notify(`Escrow initiated for ${land.survey_number} (${data.data.escrow_ref})`);
+    await loadProtectedData(token);
+  };
 
-    const created: LandParcel = {
-      id: "lnd-" + Date.now(),
-      title: newTitle,
-      survey_number: newSurvey,
-      area_sqft: Number(newArea),
-      price: Number(newPrice),
-      location: newLocation || "Intermodal Logistics Zone",
-      zoning_code: newZoning,
-      status: "AVAILABLE",
-      features: ["All-Weather Pavement", "Security Gating", "Heavy Axle Load Certified"]
-    };
+  const handleVerify = async (land: LandParcel) => {
+    if (!token) return;
+    const res = await fetch(`${API_BASE}/api/lands/${land.id}/verify`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      notify(data.message || "Verification denied");
+      return;
+    }
+    notify(`Survey ${land.survey_number} verified and sealed!`);
+    await loadProtectedData(token);
+  };
 
-    setLands([created, ...lands]);
-    const newAudit: AuditEntry = {
-      id: "aud-" + Date.now(),
-      action: "PARCEL_LISTED",
-      actor: `${role} Seller`,
-      details: `New yard listing registered: ${newTitle} (${newSurvey}) for $${Number(newPrice).toLocaleString()}.`,
-      time: "Just now"
-    };
-    setAudits([newAudit, ...audits]);
+  const handleReleaseTx = async (txId: string) => {
+    if (!token) return;
+    const res = await fetch(`${API_BASE}/api/transactions/${txId}/status`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ status: "RELEASED" }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      notify(data.message || "Settlement denied");
+      return;
+    }
+    notify("Escrow released and deed transferred to SOLD.");
+    await loadProtectedData(token);
+  };
 
+  const handleCreateListing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    const res = await fetch(`${API_BASE}/api/lands`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        title: newTitle,
+        survey_number: newSurvey,
+        area_sqft: Number(newArea),
+        price: Number(newPrice),
+        location: newLocation || "Intermodal Logistics Zone",
+        zoning_code: newZoning,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      notify(data.message || "Only SELLER or ADMIN can publish listings");
+      return;
+    }
     setNewTitle("");
     setNewSurvey("");
     setNewArea("");
     setNewPrice("");
     setNewLocation("");
     setActiveTab("parcels");
-    notify(`✓ Parcel ${newSurvey} listed successfully on Yardd exchange.`);
+    notify(`Parcel ${newSurvey} listed cleanly in SQLite WAL registry.`);
+    await loadProtectedData(token);
   };
 
-  const filteredLands = lands.filter(l => {
+  const filteredLands = lands.filter((l) => {
     const matchesStatus = filterStatus === "ALL" || l.status === filterStatus;
-    const matchesSearch = searchQuery === "" ||
-      l.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      l.survey_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      l.location.toLowerCase().includes(searchQuery.toLowerCase());
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      l.title.toLowerCase().includes(q) ||
+      l.survey_number.toLowerCase().includes(q) ||
+      l.location.toLowerCase().includes(q);
     return matchesStatus && matchesSearch;
   });
 
-  const totalEscrowVolume = txs.reduce((sum, t) => sum + (t.status !== "CANCELLED" ? t.amount : 0), 0);
-  const totalSqft = lands.reduce((sum, l) => sum + l.area_sqft, 0);
+  const totalEscrowVolume = txs.reduce((sum, t) => sum + (t.status !== "CANCELLED" ? Number(t.amount) : 0), 0);
+  const totalSqft = lands.reduce((sum, l) => sum + Number(l.area_sqft), 0);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 font-sans">
-      {/* Top Banner */}
       {notification && (
-        <div className="fixed top-4 right-4 z-50 bg-emerald-600 text-white px-5 py-3 rounded-xl shadow-2xl border border-emerald-400 font-medium animate-bounce">
+        <div className="fixed bottom-4 right-4 z-50 bg-emerald-600 text-white px-5 py-3 rounded-xl shadow-2xl border border-emerald-400 font-medium text-sm">
           {notification}
         </div>
       )}
 
-      {/* Header */}
-      <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-40">
+      <header className="border-b border-slate-800 bg-slate-900/85 backdrop-blur sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-6 py-4 flex flex-col md:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center font-black text-xl text-white shadow-lg shadow-blue-500/30">
+            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center font-black text-xl text-white">
               Y
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-xl font-bold tracking-tight text-white">YARDD</h1>
                 <span className="text-xs px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30 font-semibold uppercase">
-                  Logistics Exchange
+                  Logistics Exchange v1.0
                 </span>
               </div>
-              <p className="text-xs text-slate-400">Secure Freight Terminal & Parcel Escrow Platform</p>
+              <p className="text-xs text-slate-400">RBAC Freight Terminal &amp; Cadastral Escrow Platform (SQLite WAL)</p>
             </div>
           </div>
 
-          {/* Role Switcher */}
-          <div className="flex items-center gap-3 bg-slate-800/80 p-1.5 rounded-xl border border-slate-700">
-            <span className="text-xs text-slate-400 px-2 font-medium">Viewing as:</span>
-            {(["BUYER", "SELLER", "VERIFIER", "ADMIN"] as const).map(r => (
+          <div className="flex items-center gap-2 bg-slate-800/80 p-1.5 rounded-xl border border-slate-700">
+            <span className="text-xs text-slate-400 px-2 font-medium">Demo JWT Role:</span>
+            {(["BUYER", "SELLER", "VERIFIER", "ADMIN"] as const).map((r) => (
               <button
                 key={r}
-                onClick={() => setRole(r)}
+                id={`role-${r}`}
+                type="button"
+                onClick={() => authenticateDemoRole(r)}
                 className={`text-xs px-3 py-1.5 rounded-lg font-semibold transition-all ${
-                  role === r
-                    ? "bg-blue-600 text-white shadow-md shadow-blue-500/20"
-                    : "text-slate-400 hover:text-white"
+                  role === r ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"
                 }`}
               >
                 {r}
@@ -293,158 +229,136 @@ export default function Home() {
         </div>
       </header>
 
-      {/* Hero Stats */}
       <section className="max-w-7xl mx-auto px-6 pt-8 pb-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 shadow-lg">
+          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5">
             <span className="text-xs uppercase tracking-wider font-semibold text-slate-400">Total Staging Area</span>
-            <div className="text-2xl font-black text-white mt-1">{(totalSqft / 1000).toFixed(0)}k sq ft</div>
-            <p className="text-xs text-slate-500 mt-1">{lands.length} Industrial Parcels Managed</p>
+            <p className="text-2xl font-black text-white mt-1">{totalSqft.toLocaleString()} sq ft</p>
+            <span className="text-xs text-emerald-400 mt-1 inline-block">{lands.length} Persisted Terminals</span>
           </div>
-
-          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 shadow-lg">
-            <span className="text-xs uppercase tracking-wider font-semibold text-slate-400">Escrow Value Locked</span>
-            <div className="text-2xl font-black text-emerald-400 mt-1">${(totalEscrowVolume / 1000000).toFixed(2)}M</div>
-            <p className="text-xs text-slate-500 mt-1">{txs.length} Active Escrow Agreements</p>
+          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5">
+            <span className="text-xs uppercase tracking-wider font-semibold text-slate-400">Escrow Volume</span>
+            <p className="text-2xl font-black text-blue-400 mt-1">${(totalEscrowVolume / 1000000).toFixed(2)}M</p>
+            <span className="text-xs text-slate-400 mt-1 inline-block">{txs.length} Vault Transactions</span>
           </div>
-
-          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 shadow-lg">
+          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5">
             <span className="text-xs uppercase tracking-wider font-semibold text-slate-400">Verified Titles</span>
-            <div className="text-2xl font-black text-blue-400 mt-1">
-              {lands.filter(l => l.status === "VERIFIED").length}
-            </div>
-            <p className="text-xs text-slate-500 mt-1">Lien-Free Cadastral Proofs</p>
+            <p className="text-2xl font-black text-emerald-400 mt-1">
+              {lands.filter((l) => l.status === "VERIFIED" || l.status === "SOLD").length}
+            </p>
+            <span className="text-xs text-slate-400 mt-1 inline-block">Cadastral Sealed</span>
           </div>
-
-          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 shadow-lg">
-            <span className="text-xs uppercase tracking-wider font-semibold text-slate-400">Audit Ledger Integrity</span>
-            <div className="text-2xl font-black text-purple-400 mt-1">100%</div>
-            <p className="text-xs text-slate-500 mt-1">{audits.length} Events Committed</p>
+          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5">
+            <span className="text-xs uppercase tracking-wider font-semibold text-slate-400">Active Audit Events</span>
+            <p className="text-2xl font-black text-white mt-1">{audits.length}</p>
+            <span className="text-xs text-blue-400 mt-1 inline-block">Authenticated ({role})</span>
           </div>
         </div>
       </section>
 
-      {/* Main Tabs */}
       <main className="max-w-7xl mx-auto px-6 py-6">
-        <div className="flex border-b border-slate-800 gap-4 mb-6">
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 mb-6 pb-3">
           <button
+            id="tabParcels"
+            type="button"
             onClick={() => setActiveTab("parcels")}
-            className={`pb-3 text-sm font-semibold border-b-2 transition-all ${
-              activeTab === "parcels"
-                ? "border-blue-500 text-blue-400"
-                : "border-transparent text-slate-400 hover:text-white"
+            className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+              activeTab === "parcels" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"
             }`}
           >
-            Available Terminal Parcels ({lands.length})
+            Yard Parcels ({lands.length})
           </button>
           <button
+            id="tabTxs"
+            type="button"
             onClick={() => setActiveTab("transactions")}
-            className={`pb-3 text-sm font-semibold border-b-2 transition-all ${
-              activeTab === "transactions"
-                ? "border-blue-500 text-blue-400"
-                : "border-transparent text-slate-400 hover:text-white"
+            className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+              activeTab === "transactions" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"
             }`}
           >
-            Escrow Transactions ({txs.length})
+            Escrow Vault ({txs.length})
           </button>
           <button
+            id="tabAudits"
+            type="button"
             onClick={() => setActiveTab("audits")}
-            className={`pb-3 text-sm font-semibold border-b-2 transition-all ${
-              activeTab === "audits"
-                ? "border-blue-500 text-blue-400"
-                : "border-transparent text-slate-400 hover:text-white"
+            className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+              activeTab === "audits" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"
             }`}
           >
-            Security & Audit Ledger ({audits.length})
+            Audit Ledger
           </button>
           <button
+            id="tabNew"
+            type="button"
             onClick={() => setActiveTab("new")}
-            className={`pb-3 text-sm font-semibold border-b-2 transition-all ${
-              activeTab === "new"
-                ? "border-blue-500 text-blue-400"
-                : "border-transparent text-slate-400 hover:text-white"
+            className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+              activeTab === "new" ? "bg-emerald-600 text-white" : "text-slate-400 hover:bg-slate-800"
             }`}
           >
-            + List New Parcel
+            + List Freight Parcel
           </button>
         </div>
 
-        {/* Tab 1: Parcels Grid */}
         {activeTab === "parcels" && (
-          <div>
-            {/* Filter Bar */}
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-6">
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row gap-4 justify-between items-center bg-slate-900/50 p-4 rounded-2xl border border-slate-800">
               <input
                 type="text"
-                placeholder="Search survey #, city, or terminal name..."
+                placeholder="Search hub title, survey ID, or port location..."
                 value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                className="w-full sm:w-80 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full sm:w-96 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-sm text-white"
               />
-
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-slate-400">Status:</span>
-                {["ALL", "AVAILABLE", "UNDER_ESCROW", "VERIFIED"].map(st => (
+              <div className="flex gap-2">
+                {["ALL", "AVAILABLE", "VERIFIED", "UNDER_ESCROW", "SOLD"].map((st) => (
                   <button
                     key={st}
+                    type="button"
                     onClick={() => setFilterStatus(st)}
-                    className={`text-xs px-3 py-1.5 rounded-lg font-medium border ${
-                      filterStatus === st
-                        ? "bg-slate-800 border-slate-600 text-white"
-                        : "border-slate-800 text-slate-400 hover:text-white"
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                      filterStatus === st ? "bg-blue-600 text-white" : "bg-slate-800 text-slate-400"
                     }`}
                   >
-                    {st}
+                    {st.replace("_", " ")}
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {filteredLands.map(land => (
+              {filteredLands.map((land) => (
                 <div
                   key={land.id}
-                  className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 flex flex-col justify-between hover:border-slate-700 transition-all shadow-xl"
+                  className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 flex flex-col justify-between"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-4 mb-3">
                       <div>
                         <span className="text-xs font-mono text-blue-400 font-semibold">{land.survey_number}</span>
                         <h3 className="text-lg font-bold text-white mt-0.5">{land.title}</h3>
-                        <p className="text-xs text-slate-400 mt-1">📍 {land.location}</p>
+                        <p className="text-xs text-slate-400 mt-1">{land.location}</p>
                       </div>
-
-                      <span
-                        className={`text-xs font-bold px-2.5 py-1 rounded-full uppercase tracking-wider ${
-                          land.status === "AVAILABLE"
-                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30"
-                            : land.status === "VERIFIED"
-                            ? "bg-blue-500/10 text-blue-400 border border-blue-500/30"
-                            : land.status === "UNDER_ESCROW"
-                            ? "bg-amber-500/10 text-amber-400 border border-amber-500/30"
-                            : "bg-slate-700 text-slate-300"
-                        }`}
-                      >
+                      <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-800 text-blue-300 border border-slate-700">
                         {land.status.replace("_", " ")}
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-3 my-4 bg-slate-950/50 p-3.5 rounded-xl border border-slate-800/80">
+                    <div className="grid grid-cols-2 gap-3 my-4 bg-slate-950/50 p-3.5 rounded-xl border border-slate-800">
                       <div>
                         <span className="text-[10px] text-slate-500 uppercase font-semibold">Total Area</span>
                         <p className="text-sm font-bold text-slate-200">{land.area_sqft.toLocaleString()} sq ft</p>
                       </div>
                       <div>
-                        <span className="text-[10px] text-slate-500 uppercase font-semibold">Zoning Code</span>
+                        <span className="text-[10px] text-slate-500 uppercase font-semibold">Zoning</span>
                         <p className="text-sm font-bold text-slate-200">{land.zoning_code}</p>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap gap-1.5 mb-5">
-                      {land.features.map(f => (
+                      {(land.features || []).map((f) => (
                         <span key={f} className="text-[11px] bg-slate-800 text-slate-300 px-2 py-0.5 rounded-md">
-                          ✓ {f}
+                          {f}
                         </span>
                       ))}
                     </div>
@@ -452,33 +366,28 @@ export default function Home() {
 
                   <div className="pt-4 border-t border-slate-800 flex items-center justify-between">
                     <div>
-                      <span className="text-[10px] text-slate-400 uppercase font-semibold">Listing Valuation</span>
+                      <span className="text-[10px] text-slate-400 uppercase font-semibold">Valuation</span>
                       <p className="text-xl font-black text-white">${land.price.toLocaleString()}</p>
                     </div>
 
                     <div className="flex items-center gap-2">
-                      {role === "VERIFIER" && land.status !== "VERIFIED" && (
+                      {(role === "VERIFIER" || role === "ADMIN") && land.status !== "VERIFIED" && land.status !== "SOLD" && (
                         <button
+                          type="button"
                           onClick={() => handleVerify(land)}
-                          className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold px-4 py-2 rounded-xl transition-all shadow-md shadow-blue-500/20"
+                          className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold px-4 py-2 rounded-xl"
                         >
                           Verify Title
                         </button>
                       )}
-
                       {land.status === "AVAILABLE" && (
                         <button
+                          type="button"
                           onClick={() => handleDepositEscrow(land)}
-                          className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2 rounded-xl transition-all shadow-md shadow-emerald-500/20"
+                          className="deposit-escrow-btn bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2 rounded-xl"
                         >
                           Deposit Escrow
                         </button>
-                      )}
-
-                      {land.status === "UNDER_ESCROW" && (
-                        <span className="text-xs text-amber-400 font-semibold px-3 py-1.5 bg-amber-500/10 rounded-lg">
-                          Locked in Escrow
-                        </span>
                       )}
                     </div>
                   </div>
@@ -488,14 +397,8 @@ export default function Home() {
           </div>
         )}
 
-        {/* Tab 2: Escrow Transactions */}
         {activeTab === "transactions" && (
-          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
-            <div className="p-5 border-b border-slate-800">
-              <h3 className="font-bold text-white">Multi-Signature Escrow Transactions</h3>
-              <p className="text-xs text-slate-400 mt-0.5">Automated settlement ledger protecting buyer funds until title release.</p>
-            </div>
-
+          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm text-slate-300">
                 <thead className="bg-slate-950/70 text-xs uppercase font-semibold text-slate-400 border-b border-slate-800">
@@ -503,14 +406,14 @@ export default function Home() {
                     <th className="px-6 py-3.5">Escrow Ref</th>
                     <th className="px-6 py-3.5">Parcel / Survey</th>
                     <th className="px-6 py-3.5">Buyer</th>
-                    <th className="px-6 py-3.5">Escrow Amount</th>
+                    <th className="px-6 py-3.5">Amount</th>
                     <th className="px-6 py-3.5">Status</th>
-                    <th className="px-6 py-3.5">Timestamp</th>
+                    <th className="px-6 py-3.5">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {txs.map(t => (
-                    <tr key={t.id} className="hover:bg-slate-800/40 transition-colors">
+                  {txs.map((t) => (
+                    <tr key={t.id}>
                       <td className="px-6 py-4 font-mono text-xs text-blue-400 font-bold">{t.escrow_ref}</td>
                       <td className="px-6 py-4">
                         <div className="font-medium text-white">{t.land_title}</div>
@@ -520,10 +423,22 @@ export default function Home() {
                       <td className="px-6 py-4 font-mono font-bold text-white">${t.amount.toLocaleString()}</td>
                       <td className="px-6 py-4">
                         <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                          {t.status.replace("_", " ")}
+                          {t.status}
                         </span>
                       </td>
-                      <td className="px-6 py-4 text-xs text-slate-400">{t.date}</td>
+                      <td className="px-6 py-4">
+                        {(role === "VERIFIER" || role === "ADMIN") && t.status !== "RELEASED" ? (
+                          <button
+                            type="button"
+                            onClick={() => handleReleaseTx(t.id)}
+                            className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
+                          >
+                            Release Funds
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-500">--</span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -532,114 +447,77 @@ export default function Home() {
           </div>
         )}
 
-        {/* Tab 3: Security & Audits */}
         {activeTab === "audits" && (
-          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-6 shadow-xl">
-            <h3 className="font-bold text-white mb-1">Cryptographic Cadastral Audit Log</h3>
-            <p className="text-xs text-slate-400 mb-6">Append-only audit stream tracking all title actions and escrow deposits.</p>
-
-            <div className="space-y-4">
-              {audits.map(a => (
-                <div key={a.id} className="flex items-start gap-4 p-4 rounded-xl bg-slate-950/60 border border-slate-800/70">
-                  <div className="w-2.5 h-2.5 rounded-full bg-blue-500 mt-1.5 shrink-0"></div>
-                  <div className="flex-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-mono font-bold text-blue-400">{a.action}</span>
-                      <span className="text-xs text-slate-500">{a.time}</span>
-                    </div>
-                    <p className="text-sm text-slate-200 mt-1">{a.details}</p>
-                    <span className="text-xs text-slate-400 mt-1 inline-block">Actor: {a.actor}</span>
-                  </div>
+          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-6 space-y-3">
+            <h3 className="font-bold text-white">Cadastral Audit Trail</h3>
+            {audits.map((a) => (
+              <div key={a.id} className="p-4 rounded-xl bg-slate-950/60 border border-slate-800">
+                <div className="flex justify-between">
+                  <span className="text-xs font-mono font-bold text-blue-400">{a.action}</span>
+                  <span className="text-xs text-slate-500">{a.time}</span>
                 </div>
-              ))}
-            </div>
+                <p className="text-sm text-slate-200 mt-1">{a.details}</p>
+                <span className="text-xs text-slate-400">Actor: {a.actor}</span>
+              </div>
+            ))}
           </div>
         )}
 
-        {/* Tab 4: Form */}
         {activeTab === "new" && (
-          <div className="max-w-2xl bg-slate-900/70 border border-slate-800 rounded-2xl p-8 shadow-2xl">
-            <h3 className="text-xl font-bold text-white mb-1">List New Freight Terminal Parcel</h3>
-            <p className="text-xs text-slate-400 mb-6">Register an industrial acreage, container staging yard, or rail intermodal plot.</p>
-
+          <div className="max-w-2xl bg-slate-900/70 border border-slate-800 rounded-2xl p-8">
+            <h3 className="text-xl font-bold text-white mb-4">List New Freight Terminal Parcel</h3>
             <form onSubmit={handleCreateListing} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1.5">Parcel / Terminal Title</label>
+              <input
+                type="text"
+                required
+                placeholder="Parcel / Terminal Title"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white"
+              />
+              <div className="grid grid-cols-2 gap-4">
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Inland Empire Rail Logistics Hub"
-                  value={newTitle}
-                  onChange={e => setNewTitle(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
+                  placeholder="Survey # (e.g. SY-9920-X)"
+                  value={newSurvey}
+                  onChange={(e) => setNewSurvey(e.target.value)}
+                  className="bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white"
+                />
+                <input
+                  type="number"
+                  required
+                  placeholder="Area (sq ft)"
+                  value={newArea}
+                  onChange={(e) => setNewArea(e.target.value)}
+                  className="bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white"
                 />
               </div>
-
               <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1.5">Cadastral Survey #</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. SY-9920-X"
-                    value={newSurvey}
-                    onChange={e => setNewSurvey(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1.5">Area (Square Feet)</label>
-                  <input
-                    type="number"
-                    required
-                    placeholder="e.g. 95000"
-                    value={newArea}
-                    onChange={e => setNewArea(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1.5">Asking Price ($ USD)</label>
-                  <input
-                    type="number"
-                    required
-                    placeholder="e.g. 3200000"
-                    value={newPrice}
-                    onChange={e => setNewPrice(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1.5">Zoning Code</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. M-3 Intermodal Heavy"
-                    value={newZoning}
-                    onChange={e => setNewZoning(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1.5">Geographic Location</label>
+                <input
+                  type="number"
+                  required
+                  placeholder="Asking Price ($ USD)"
+                  value={newPrice}
+                  onChange={(e) => setNewPrice(e.target.value)}
+                  className="bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white"
+                />
                 <input
                   type="text"
-                  placeholder="e.g. Logistics Gateway, Ontario, CA"
-                  value={newLocation}
-                  onChange={e => setNewLocation(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
+                  value={newZoning}
+                  onChange={(e) => setNewZoning(e.target.value)}
+                  className="bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white"
                 />
               </div>
-
-              <button
-                type="submit"
-                className="w-full mt-4 bg-blue-600 hover:bg-blue-500 text-white font-bold py-3 rounded-xl transition-all shadow-lg shadow-blue-500/30"
-              >
-                Submit Listing to Yardd Exchange
+              <input
+                type="text"
+                placeholder="Geographic Location"
+                value={newLocation}
+                onChange={(e) => setNewLocation(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white"
+              />
+              <button type="submit" className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-3 rounded-xl">
+                Submit Listing (Requires SELLER/ADMIN Role)
               </button>
             </form>
           </div>

@@ -1,92 +1,81 @@
-# Yardd — Smart Freight & Yard Logistics Management Platform 🚛📦
+# Yardd — Freight Terminal & Parcel Escrow Platform v1.0.0
 
-**Yardd** is a full-stack logistics and yard management system engineered to streamline freight staging, dock scheduling, container tracking, and land/parcel asset allocation. Built with a modern **Next.js (Turbopack)** frontend, an **Express.js** backend, and containerized **PostgreSQL** storage with full audit logging.
+![Version](https://img.shields.io/badge/version-v1.0.0-2563eb?style=for-the-badge)
+![Next.js](https://img.shields.io/badge/Next.js-16%20%2B%20React%2019-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-22%20%2B%20Express%205-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-WAL%20%2B%20Postgres%20Ready-003B57?style=for-the-badge&logo=sqlite&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Non--Root%20Read--Only-2496ED?style=for-the-badge&logo=docker&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge)
 
----
-
-## 🚀 System Highlights
-
-- **Dynamic Yard Asset Management:** Monitor and allocate physical yard space, staging parcels, and warehouse docking zones.
-- **Transaction & Freight Ledger:** Immutable tracking of inbound and outbound freight transactions with audit logs.
-- **Role-Based Access Control:** Differentiated access levels for yard marshals, logistics managers, and drivers.
-- **Dockerized Infrastructure:** Ready-to-deploy PostgreSQL instance preconfigured with connection pooling and volume persistence.
-- **Modern Responsive Dashboard:** Fast Turbopack-powered Next.js interface with real-time operational status.
+Full-stack **Intermodal Yard Allocation, Cadastral Verification & Escrow Settlement Platform** built with **Next.js 16 (React 19 + Tailwind CSS)**, **Express 5 + Zod + Helmet + Pino**, and **Node 22 SQLite WAL Persistence**.
 
 ---
 
-## 🏗 Architecture & Tech Stack
+## Live Interactive Demo
 
+![Yardd Logistics Platform Demo](docs/demo.gif)
+
+<details>
+<summary>Full-Resolution Freight Exchange Console Screenshot</summary>
+
+![Yardd Logistics Console](docs/screenshot.png)
+
+</details>
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart TD
+    UI["Next.js 16 Dashboard (React 19 + Tailwind)"] -->|"Bearer JWT + Zod JSON"| API["Express 5 Gateway (backend/src/app.js)"]
+    API -->|"Helmet CSP + Rate Limit + CORS"| SEC["Auth & RBAC Layer (authMiddleware.js)"]
+    API --> LAND["Parcels & Verification (landController.js)"]
+    API --> TX["Escrow Vault Engine (transactionController.js)"]
+    API --> STATS["Telemetry & Audit Feed (statsController.js)"]
+    LAND & TX & STATS --> DB[("SQLite WAL Registry\n(storeService.js)")]
+    DB -->|"Optional Managed DB"| PG[("PostgreSQL / Sequelize")]
 ```
-yardd/
-├── frontend/                 # Next.js 16 Client (Turbopack + Tailwind)
-│   ├── src/app/              # App Router Pages & Layouts
-│   ├── tsconfig.json         # Strict TypeScript configuration
-│   └── package.json
-├── backend/                  # Node.js + Express API
-│   ├── src/
-│   │   ├── config/           # Database pool & connection
-│   │   ├── models/           # Land, User, Transaction, AuditLog models
-│   │   └── app.js            # Express application bootstrap
-│   └── package.json
-└── docker-compose.yml        # PostgreSQL alpine container service
-```
-
-- **Frontend:** Next.js 16, React 19, TypeScript, Tailwind CSS, Turbopack
-- **Backend:** Node.js, Express.js, Sequelize ORM
-- **Database:** PostgreSQL 15 (Alpine) via Docker
-- **Containerization:** Docker Compose
 
 ---
 
-## 🛠 Quick Start
+## Key Capabilities
 
-### 1. Start the Database (Docker)
+- **Role-Based Cadastral Workflow (`BUYER`, `SELLER`, `VERIFIER`, `ADMIN`)**: Strict RBAC guarantees only `SELLER`/`ADMIN` publish listings and only `VERIFIER`/`ADMIN` attest cadastral title deeds or release escrow funds.
+- **Persistent Multi-Signature Escrow Ledger**: Escrow deposits (`UNDER_ESCROW`) and releases (`RELEASED` -> `SOLD`) commit atomically in SQLite WAL with append-only audit events.
+- **Zero-Secret Hardened API**: Ephemeral CSPRNG dev JWT fallback, Scrypt (`crypto.scryptSync`) password verification, Zod v3 schema validation, Helmet CSP/DENY headers, rate limiting, and Pino structured JSON logs.
+
+---
+
+## Setup & Deployment
+
+### Local Development
 ```bash
-docker-compose up -d
+cp .env.example backend/.env
+cd backend && npm install && npm test
+npm start
+# Frontend dev server:
+cd ../frontend && npm install && npm run dev
 ```
-This spins up PostgreSQL on `localhost:5432` with database `yardd_db`.
 
----
-
-### 2. Backend Setup
+### Docker & Docker Compose
 ```bash
-cd backend
-
-# Install dependencies
-npm install
-
-# Setup environment
-cp .env.example .env
-
-# Run the backend server
-node src/app.js
+docker compose up --build -d
+curl -s http://127.0.0.1:5000/api/healthz
 ```
-The API server will listen on `http://localhost:5000`.
+
+### Kubernetes, Render & VM
+- **Kubernetes**: `kubectl apply -f k8s/namespace.yaml -f k8s/configmap.yaml -f k8s/deployment.yaml -f k8s/service.yaml`
+- **Render**: Configured in [render.yaml](render.yaml)
+- **Ubuntu VM**: Systemd installer at [deploy/vm/bootstrap.sh](deploy/vm/bootstrap.sh)
 
 ---
 
-### 3. Frontend Setup
+## Testing & Verification
+
 ```bash
-cd ../frontend
-
-# Install dependencies
-npm install
-
-# Run development server
-npm run dev
+cd backend && npm test
 ```
-Open `http://localhost:3000` to access the Yardd dashboard.
+Integration tests verify health probes, security headers, strict RBAC (`403` on unauthorized title verification), Zod negative validation, full parcel creation -> escrow deposit -> verifier fund release lifecycle, and durability across server restarts.
 
----
-
-## 🗄 Data Models
-
-- **User:** Authentication and operational role management (Yard Manager, Gate Security, Carrier).
-- **Land / Yard Plot:** Spatial dimensions, occupancy state, load rating, and assignment metadata.
-- **Transaction:** Real-time movement logs, container IDs, timestamping, and authorization receipts.
-- **AuditLog:** Historical change logs tracking system operations for compliance and security auditing.
-
----
-
-## 📄 License
 Licensed under the [MIT License](LICENSE).

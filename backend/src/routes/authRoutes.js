@@ -1,10 +1,12 @@
 const express = require('express');
-const router = express.Router();
-const authController = require('../controllers/authController');
 const { authenticate } = require('../middlewares/authMiddleware');
+const { registerSchema, loginSchema, demoAuthSchema, validateBody } = require('../middlewares/validate');
 
-router.post('/register', authController.register);
-router.post('/login', authController.login);
-router.get('/me', authenticate, authController.getMe);
-
-module.exports = router;
+module.exports = function buildAuthRoutes(controller) {
+  const router = express.Router();
+  router.post('/register', validateBody(registerSchema), (req, res) => controller.register(req, res));
+  router.post('/login', validateBody(loginSchema), (req, res) => controller.login(req, res));
+  router.post('/demo', validateBody(demoAuthSchema), (req, res) => controller.demo(req, res));
+  router.get('/me', authenticate, (req, res) => controller.getMe(req, res));
+  return router;
+};

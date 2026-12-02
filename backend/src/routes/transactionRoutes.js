@@ -1,10 +1,17 @@
 const express = require('express');
-const router = express.Router();
-const txController = require('../controllers/transactionController');
 const { authenticate, authorize } = require('../middlewares/authMiddleware');
+const { createTxSchema, updateTxStatusSchema, validateBody } = require('../middlewares/validate');
 
-router.get('/', txController.getTransactions);
-router.post('/', authenticate, txController.createTransaction);
-router.patch('/:id/status', authenticate, txController.updateStatus);
-
-module.exports = router;
+module.exports = function buildTxRoutes(controller) {
+  const router = express.Router();
+  router.get('/', authenticate, (req, res) => controller.getTransactions(req, res));
+  router.post('/', authenticate, validateBody(createTxSchema), (req, res) => controller.createTransaction(req, res));
+  router.patch(
+    '/:id/status',
+    authenticate,
+    authorize('VERIFIER', 'ADMIN'),
+    validateBody(updateTxStatusSchema),
+    (req, res) => controller.updateStatus(req, res)
+  );
+  return router;
+};

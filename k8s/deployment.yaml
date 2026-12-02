@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yardd-logistics
+  namespace: yardd-logistics
+  labels:
+    app: yardd-logistics
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: yardd-logistics
+  template:
+    metadata:
+      labels:
+        app: yardd-logistics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: yardd-platform
+          image: ghcr.io/chiru9030/yardd-logistics-system:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5000
+          envFrom:
+            - configMapRef:
+                name: yardd-config
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "384Mi"
+          livenessProbe:
+            httpGet:
+              path: /api/healthz
+              port: 5000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /api/readyz
+              port: 5000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: yardd-data
+              mountPath: /app/data
+            - name: tmp-dir
+              mountPath: /tmp
+      volumes:
+        - name: yardd-data
+          emptyDir: {}
+        - name: tmp-dir
+          emptyDir: {}
